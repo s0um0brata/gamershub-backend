@@ -7,6 +7,9 @@ import { generateRefreshToken, hashToken } from "../utils/token.utils.js";
 import { sendEmail } from "../services/email.service.js";
 import welcomeEmailTemplate from "../templates/welcomeEmail.template.js";
 import passwordResetEmailTemplate from "../templates/passwordResetEmail.template.js";
+import { OAuth2Client } from "google-auth-library";
+
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 // Registration Controller
 const register = asyncHandler(async (req, res) => {
@@ -372,4 +375,111 @@ const resetPassword = asyncHandler(async (req, res) => {
     );
 });
 
-export { register, login, refreshAccessToken, forgotPassword, resetPassword };
+// Google Authentication Controller
+const googleAuth = asyncHandler(async (req, res) => {
+  const { credential } = req.body;
+
+  if (!credential) {
+    throw new ApiError(400, "Google credential is required");
+  }
+
+  // Verify Google ID token
+  let payload;
+
+  try {
+    const ticket = await googleClient.verifyIdToken({
+      idToken: credential,
+      audience: process.env.GOOGLE_CLIENT_ID,
+    });
+
+    payload = ticket.getPayload();
+  } catch (error) {
+    throw new ApiError(401, "Invalid Google authentication token");
+  }
+
+  // Validate Google account information
+  if (!payload?.sub || !payload?.email || payload.email_verified !== true) {
+    throw new ApiError(401, "Google account email is not verified");
+  }
+
+  const googleId = payload.sub;
+  const email = payload.email.trim().toLowerCase();
+
+  // Find existing Google account
+  let user = await User.findOne({ googleId });
+
+  if (!user) {
+    // Prevent automatic linking to an existing password account
+    const existingUser = await User.findOne({ email });
+
+    if (existingUser) {
+      throw new ApiError(
+        409,
+        "An account with this email already exists. Please login using your existing account first.",
+      );
+    }
+
+    // Create new Google user
+    user = await User.create({
+      fullName: payload.name || email.split("@")[0],
+      email,
+      googleId,
+      profilePicture: payload.picture || null,
+      isVerified: true,
+    });
+  }
+
+  // Generate access token
+  const accessToken = user.generateAccessToken();
+
+  // Generate refresh token
+  const refreshToken = generateRefreshToken();
+
+  // Hash refresh token
+  const tokenHash = hashToken(refreshToken);
+
+  // Calculate refresh token expiration
+  const refreshTokenDays = Number(process.env.REFRESH_TOKEN_EXPIRES_DAYS || 7);
+
+  const expiresAt = new Date(
+    Date.now() + refreshTokenDays * 24 * 60 * 60 * 1000,
+  );
+
+  // Store hashed refresh token
+  await RefreshToken.create({
+    user: user._id,
+    tokenVersion: user.tokenVersion,
+    tokenHash,
+    expiresAt,
+  });
+
+  // Set HttpOnly refresh token cookie
+  res.cookie("refreshToken", refreshToken, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
+    maxAge: refreshTokenDays * 24 * 60 * 60 * 1000,
+    path: "/",
+  });
+
+  // Return safe user information
+  const authenticatedUser = await User.findById(user._id).select(
+    "-password -tokenVersion",
+  );
+
+  return res.status(200).json(
+    new ApiResponse(200, "Google authentication successful", {
+      user: authenticatedUser,
+      accessToken,
+    }),
+  );
+});
+
+export {
+  register,
+  login,
+  refreshAccessToken,
+  forgotPassword,
+  resetPassword,
+  googleAuth,
+};

@@ -18,6 +18,14 @@ const userSchema = new mongoose.Schema(
       trim: true,
     },
 
+    googleId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      default: undefined,
+      select: false,
+    },
+
     phoneNumber: {
       type: String,
       trim: true,
@@ -36,7 +44,9 @@ const userSchema = new mongoose.Schema(
 
     password: {
       type: String,
-      required: true,
+      required: function () {
+        return this.isNew && !this.googleId;
+      },
     },
 
     role: {
@@ -104,6 +114,8 @@ userSchema.pre("save", async function () {
 });
 
 userSchema.methods.isPasswordCorrect = async function (password) {
+  if (!this.password) return false;
+
   return await bcrypt.compare(password, this.password);
 };
 

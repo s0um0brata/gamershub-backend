@@ -3,6 +3,7 @@ import { Router } from "express";
 import {
   register,
   login,
+  googleAuth,
   refreshAccessToken,
   forgotPassword,
   resetPassword,
@@ -46,6 +47,8 @@ router.post(
   validate,
   login,
 );
+
+router.post("/google", loginLimiter, csrfProtection, googleAuth);
 
 // Refresh access token
 router.post(
